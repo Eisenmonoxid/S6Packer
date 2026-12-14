@@ -7,6 +7,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.IO.Compression;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace S6Packer.Source
 {
@@ -21,10 +23,15 @@ namespace S6Packer.Source
 		private readonly Stream ArchiveStream;
 		private readonly CompressionLevel Level = CompressionLevel.SmallestSize;
 		private readonly BinaryReader GlobalArchiveReader;
+		private readonly Lock ArchiveStreamLock = new();
+		private readonly bool UseConcurrency;
+		private readonly string ArchiveOutputDirectoryPath;
 		public void LinkHashTableEntriesToDataEntries() => GlobalHashTable.LinkHashTableEntriesToDataEntries(GlobalFileData.AsSpan());
 
-		public BBAArchiveFile(Stream Archive, bool ArchiveFileOrMap)
+		public BBAArchiveFile(Stream Archive, bool ArchiveFileOrMap, string ArchiveOutputDirectory, bool Concurrency = true)
 		{
+			ArchiveOutputDirectoryPath = ArchiveOutputDirectory;
+			UseConcurrency = Concurrency;
 			ArchiveStream = Archive;
 			IsArchiveFileOrMap = ArchiveFileOrMap;
 
@@ -58,8 +65,10 @@ namespace S6Packer.Source
 			Console.WriteLine($"[INFO] Loaded Archive with {AmountOfFiles} files and {AmountOfHashTableEntries} HashTable entries.");
 		}
 
-		public BBAArchiveFile(Stream Archive, string FolderPath, string FileExtension, CompressionLevel CompressionLevel = CompressionLevel.SmallestSize)
+		public BBAArchiveFile(Stream Archive, string FolderPath, string FileExtension, 
+			CompressionLevel CompressionLevel = CompressionLevel.SmallestSize, bool Concurrency = true)
 		{
+			UseConcurrency = Concurrency;
 			ArchiveStream = Archive;
 			ArchiveStream.Seek(0, SeekOrigin.Begin);
 
@@ -119,51 +128,66 @@ namespace S6Packer.Source
 			return Entries;
 		}
 
-		public void UnpackAllDataEntriesFromArchive(string ArchiveOutputDirectoryPath)
+		public void UnpackAllDataEntriesFromArchive()
 		{
-			for (uint i = 0; i < GlobalFileData.Length; i++)
+			if (UseConcurrency)
 			{
-				BBADataEntry Element = GlobalFileData[i];
-				ref BBADataEntryDefinition Definition = ref Element.GetDefinition();
-				string OutputPath = Path.Combine(ArchiveOutputDirectoryPath, Element.FileName).Replace('\\', Path.DirectorySeparatorChar);
-
-				if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory)
+				Parallel.ForEach(GlobalFileData, UnpackAllDataEntriesFromArchive);
+			}
+			else
+			{
+				for (uint i = 0; i < GlobalFileData.Length; i++)
 				{
-					Directory.CreateDirectory(OutputPath);
-				}
-				else
-				{
-					FileStream CurrentFile;
-					try
-					{
-						Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
-						CurrentFile = File.OpenWrite(OutputPath);
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine("[ERROR] Could not open file for writing: " + OutputPath + ": " + ex.Message);
-						continue;
-					}
-				    
-					using BinaryWriter Writer = new(CurrentFile, Encoding.UTF8, false);
-					if (Definition.CompressedFileSize != 0 || Definition.DecompressedFileSize != 0)
-					{
-						Span<byte> Data = ReadDataEntryFromArchive(Element);
-						Writer.Write(Data);
-					}
-
-					new FileInfo(OutputPath)
-					{
-						LastWriteTimeUtc = Definition.TimeStamp == 0
-							? DateTime.UtcNow
-							: BBADataEntry.GetDateTimeFromTimeStamp(Definition.TimeStamp)
-					};
-
-					Console.WriteLine("[INFO] Extracted File: " + Element.FileName);
+					UnpackAllDataEntriesFromArchive(GlobalFileData[i]);
 				}
 			}
 
 			Console.WriteLine("\n[INFO] All files extracted to: " + ArchiveOutputDirectoryPath);
+		}
+
+		public void UnpackAllDataEntriesFromArchive(BBADataEntry Element)
+		{
+			ref BBADataEntryDefinition Definition = ref Element.GetDefinition();
+			string OutputPath = Path.Combine(ArchiveOutputDirectoryPath, Element.FileName).Replace('\\', Path.DirectorySeparatorChar);
+
+			if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory)
+			{
+				Directory.CreateDirectory(OutputPath);
+			}
+			else
+			{
+				FileStream CurrentFile;
+				try
+				{
+					Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
+					CurrentFile = File.OpenWrite(OutputPath);
+				}
+				catch (Exception ex)
+				{
+					Console.WriteLine("[ERROR] Could not open file for writing: " + OutputPath + ": " + ex.Message);
+					return;
+				}
+				
+				BinaryWriter Writer = new(CurrentFile, Encoding.UTF8, false);
+				if (Definition.CompressedFileSize != 0 || Definition.DecompressedFileSize != 0)
+				{
+					Span<byte> Data = ReadDataEntryFromArchive(Element);
+					Writer.Write(Data);
+					Writer.BaseStream.SetLength(Writer.BaseStream.Position);
+				}
+
+				Writer.BaseStream.Dispose();
+
+				new FileInfo(OutputPath)
+				{
+					LastWriteTimeUtc = Definition.TimeStamp == 0
+						? DateTime.UtcNow
+						: BBADataEntry.GetDateTimeFromTimeStamp(Definition.TimeStamp)
+				};
+
+				string Output = "[" + ((BBADataEntry.BBAArchiveFileType)Definition.FileType).ToString()  + "]";
+				Console.WriteLine(Output + " Extracted File: " + Element.FileName);
+			}
 		}
 
 		private static void CalculateDirectoryOffsets(List<DirEntry> Entries, string FolderPath)
@@ -342,40 +366,47 @@ namespace S6Packer.Source
 		{
 			ref BBADataEntryDefinition Definition = ref DataEntry.GetDefinition();
 
-			GlobalArchiveReader.BaseStream.Position = Definition.FileOffset;
+			int Size = (int)Definition.CompressedFileSize;
+			if (Size == 0)
+			{
+				Size = (int)Definition.DecompressedFileSize;
+			}
+
+			byte[] Data;
+			lock (ArchiveStreamLock)
+			{
+				GlobalArchiveReader.BaseStream.Position = Definition.FileOffset;
+				Data = GlobalArchiveReader.ReadBytes(Size);
+			}
+
 			if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Compressed)
 			{
-				return DecompressDataEntryFromArchive(ref Definition);
+				const int HeaderSize = sizeof(UInt32) * 2;
+				int FileHeaderSize = Utility.GetSerializedSize<BBAArchiveFileHeaderDefinition>();
+				return DecompressDataEntryFromArchive(ref Definition, Data.AsSpan()[.. FileHeaderSize], Data.AsSpan()[HeaderSize ..].ToArray());
 			}
 			else if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.ChunkedCompressed)
 			{
-				return DecompressChunkedDataEntryFromArchive(ref Definition).AsSpan();
+				return DecompressChunkedDataEntryFromArchive(ref Definition, Data).AsSpan();
 			}
 			else
 			{
-				int Size = (int)Definition.CompressedFileSize;
-				if (Size == 0)
-				{
-					Size = (int)Definition.DecompressedFileSize;
-				}
-				
-				return GlobalArchiveReader.ReadBytes(Size);
+				return Data.AsSpan();
 			}
 		}
 
-		private ArraySegment<byte> DecompressChunkedDataEntryFromArchive(ref BBADataEntryDefinition Definition)
+		private static ArraySegment<byte> DecompressChunkedDataEntryFromArchive(ref BBADataEntryDefinition Definition, byte[] Data)
 		{
-			int EncodedSize = (int)Definition.CompressedFileSize;
-			byte[] EncodedData = GlobalArchiveReader.ReadBytes(EncodedSize);
 			using MemoryStream Memory = new((int)Definition.DecompressedFileSize);
 
 			int Offset = 0;
-			while (Offset < EncodedData.Length)
+			while (Offset < Data.Length)
 			{
-				uint EncodedChunkSize = BinaryPrimitives.ReadUInt32LittleEndian(EncodedData.AsSpan(Offset, sizeof(uint)));
+				uint EncodedChunkSize = BinaryPrimitives.ReadUInt32LittleEndian(Data.AsSpan(Offset, sizeof(uint)));
 				Offset += sizeof(uint);
-				byte[] EncodedChunk = EncodedData.AsSpan(Offset, (int)EncodedChunkSize).ToArray();
+				byte[] EncodedChunk = Data.AsSpan(Offset, (int)EncodedChunkSize).ToArray();
 				Offset += (int)EncodedChunkSize;
+
 				Span<uint> Header = MemoryMarshal.Cast<byte, uint>(EncodedChunk.AsSpan(0, sizeof(uint) * 4));
 				Crypt.DecryptChunkHeader(Header);
 
@@ -389,24 +420,14 @@ namespace S6Packer.Source
 			return new ArraySegment<byte>(Memory.GetBuffer(), 0, checked((int)Memory.Length));
 		}
 
-		private Span<byte> DecompressDataEntryFromArchive(ref BBADataEntryDefinition Definition)
+		private static Span<byte> DecompressDataEntryFromArchive(ref BBADataEntryDefinition Definition, Span<byte> CurrentFileHeader, byte[] Source)
 		{
 			const int USize = sizeof(UInt32);
-			int FileHeaderSize = Utility.GetSerializedSize<BBAArchiveFileHeaderDefinition>();
-			const uint FileDataHeaderSize = sizeof(uint) * 2;
-			byte[] CurrentFileHeader = new byte[FileHeaderSize];
-
-			GlobalArchiveReader.Read(CurrentFileHeader, 0, FileHeaderSize);
-
-			Span<uint> Data = MemoryMarshal.Cast<byte, uint>(CurrentFileHeader.AsSpan());
+			Span<uint> Data = MemoryMarshal.Cast<byte, uint>(CurrentFileHeader);
 			Span<uint> Entry = MemoryMarshal.CreateSpan(ref Unsafe.As<BBADataEntryDefinition, uint>(ref Definition), USize);
 
 			Crypt.DecryptFileHeader(Data, Entry);
-			GlobalArchiveReader.BaseStream.Position = Definition.FileOffset + (USize * 2); // Skip first two uints of file header
-
-			int CompressedDataSize = checked((int)(Definition.CompressedFileSize - FileDataHeaderSize));
-			byte[] Source = GlobalArchiveReader.ReadBytes(CompressedDataSize);
-
+			
 			BinaryPrimitives.WriteUInt32LittleEndian(Source.AsSpan()[.. USize], Data[2]);
 			BinaryPrimitives.WriteUInt32LittleEndian(Source.AsSpan()[USize .. (USize * 2)], Data[3]);
 

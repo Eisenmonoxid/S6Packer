@@ -119,9 +119,12 @@ namespace S6Packer.Source
                 return false;
             }
 
+            FileInfo Info = new(FilePath);
+			string ArchiveOutputDirectoryPath = Path.Combine(Info.DirectoryName, Path.GetFileNameWithoutExtension(Info.Name) + "_Extracted");
+
             try
             {
-                Archive = new BBAArchiveFile(Stream, true);
+                Archive = new BBAArchiveFile(Stream, true, ArchiveOutputDirectoryPath);
             }
             catch (Exception ex)
             {
@@ -132,11 +135,8 @@ namespace S6Packer.Source
 
             Console.WriteLine("[INFO] Unpacking archive file " + Stream.Name);
 
-            FileInfo Info = new(FilePath);
-			string ArchiveOutputDirectoryPath = Path.Combine(Info.DirectoryName, Path.GetFileNameWithoutExtension(Info.Name) + "_Extracted");
-
             Watch.Start();
-            Archive.UnpackAllDataEntriesFromArchive(ArchiveOutputDirectoryPath);
+            Archive.UnpackAllDataEntriesFromArchive();
             Watch.Stop();
 
             Stream.Dispose();

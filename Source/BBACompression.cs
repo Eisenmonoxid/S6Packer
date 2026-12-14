@@ -30,7 +30,7 @@ namespace S6Packer.Source
 		public static ArraySegment<byte> Decompress(byte[] Data, int DecompressedSize)
 		{
 			using MemoryStream Output = new(DecompressedSize);
-			using MemoryStream Input = new(Data);
+			using MemoryStream Input = new(Data,  false);
 			using ZLibStream Decompression = new(Input, CompressionMode.Decompress);
 			Decompression.CopyTo(Output);
 			return new ArraySegment<byte>(Output.GetBuffer(), 0, checked((int)Output.Length));
