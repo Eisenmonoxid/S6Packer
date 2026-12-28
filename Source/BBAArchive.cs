@@ -9,6 +9,7 @@ using System.Text;
 using System.IO.Compression;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace S6Packer.Source
 {
@@ -20,15 +21,14 @@ namespace S6Packer.Source
 		private readonly BBADirectory GlobalDirectory;
 		private readonly BBADataEntry[] GlobalFileData;
 		private readonly BBAFileHashTable GlobalHashTable;
-		private readonly Stream ArchiveStream;
+		private readonly FileStream ArchiveStream;
 		private readonly CompressionLevel Level = CompressionLevel.SmallestSize;
 		private readonly BinaryReader GlobalArchiveReader;
-		private readonly Lock ArchiveStreamLock = new();
 		private readonly bool UseConcurrency;
 		private readonly string ArchiveOutputDirectoryPath;
 		public void LinkHashTableEntriesToDataEntries() => GlobalHashTable.LinkHashTableEntriesToDataEntries(GlobalFileData.AsSpan());
 
-		public BBAArchiveFile(Stream Archive, bool ArchiveFileOrMap, string ArchiveOutputDirectory, bool Concurrency = true)
+		public BBAArchiveFile(FileStream Archive, bool ArchiveFileOrMap, string ArchiveOutputDirectory, bool Concurrency = true)
 		{
 			ArchiveOutputDirectoryPath = ArchiveOutputDirectory;
 			UseConcurrency = Concurrency;
@@ -65,7 +65,7 @@ namespace S6Packer.Source
 			Console.WriteLine($"[INFO] Loaded Archive with {AmountOfFiles} files and {AmountOfHashTableEntries} HashTable entries.");
 		}
 
-		public BBAArchiveFile(Stream Archive, string FolderPath, string FileExtension, 
+		public BBAArchiveFile(FileStream Archive, string FolderPath, string FileExtension, 
 			CompressionLevel CompressionLevel = CompressionLevel.SmallestSize, bool Concurrency = true)
 		{
 			UseConcurrency = Concurrency;
@@ -156,11 +156,11 @@ namespace S6Packer.Source
 			}
 			else
 			{
-				FileStream CurrentFile;
+				SafeFileHandle Handle;
 				try
 				{
 					Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
-					CurrentFile = File.OpenWrite(OutputPath);
+					Handle = File.OpenHandle(OutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
 				}
 				catch (Exception ex)
 				{
@@ -168,21 +168,19 @@ namespace S6Packer.Source
 					return;
 				}
 				
-				BinaryWriter Writer = new(CurrentFile, Encoding.UTF8, false);
 				if (Definition.CompressedFileSize != 0 || Definition.DecompressedFileSize != 0)
 				{
 					Span<byte> Data = ReadDataEntryFromArchive(Element);
-					Writer.Write(Data);
-					Writer.BaseStream.SetLength(Writer.BaseStream.Position);
+					RandomAccess.Write(Handle, Data, 0x0);
+					RandomAccess.SetLength(Handle, Data.Length);
 				}
 
-				Writer.BaseStream.Dispose();
+				Handle.Close();
 
 				new FileInfo(OutputPath)
 				{
 					LastWriteTimeUtc = Definition.TimeStamp == 0
-						? DateTime.UtcNow
-						: BBADataEntry.GetDateTimeFromTimeStamp(Definition.TimeStamp)
+						? DateTime.UtcNow : BBADataEntry.GetDateTimeFromTimeStamp(Definition.TimeStamp)
 				};
 
 				string Output = "[" + ((BBADataEntry.BBAArchiveFileType)Definition.FileType).ToString()  + "]";
@@ -259,12 +257,7 @@ namespace S6Packer.Source
 			foreach (var Element in Entries)
 			{
 				(BBADataEntry Entry, ReadOnlySpan<byte> Data) = CreateBBADataEntryWrapper(FolderPath, Element, Offset++);
-				if (Entry == null || Entry.GetDefinition().FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory)
-				{
-					continue;
-				}
-
-				if (Data.IsEmpty)
+				if (Entry == null || Entry.GetDefinition().FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory || Data.IsEmpty)
 				{
 					continue;
 				}
@@ -372,12 +365,8 @@ namespace S6Packer.Source
 				Size = (int)Definition.DecompressedFileSize;
 			}
 
-			byte[] Data;
-			lock (ArchiveStreamLock)
-			{
-				GlobalArchiveReader.BaseStream.Position = Definition.FileOffset;
-				Data = GlobalArchiveReader.ReadBytes(Size);
-			}
+			byte[] Data = new byte[Size];
+			RandomAccess.Read(ArchiveStream.SafeFileHandle, Data, Definition.FileOffset);
 
 			if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Compressed)
 			{

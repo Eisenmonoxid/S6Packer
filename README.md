@@ -9,9 +9,13 @@ Pack: Launch the executable with the path to the folder and `--Type:` as argumen
 
 For example:
 ```
-C:\Settlers\S6Packer.exe "C:\Settlers\Maps.bba" -- Unpacks the archive file Maps.bba into a folder called Maps_Extracted
-C:\Settlers\S6Packer.exe "C:\Settlers\Usermap_Extracted" "--Type:.s6xmap" -- Packs the contents of Usermap_Extracted into Usermap.s6xmap
+C:\Settlers\S6Packer.exe "C:\Settlers\Usermap.s6xmap" "C:\Settlers\Usermap_Extracted" -- Unpacks the archive file Usermap.s6xmap into a folder called Usermap_Extracted
+C:\Settlers\S6Packer.exe "C:\Settlers\Usermap_Extracted" "C:\Settlers\Usermap.s6xmap" -- Packs the contents of Usermap_Extracted into Usermap.s6xmap
 ```
+
+- Per default, the application will use `CompressionLevel.SmallestSize` when compressing files. This can take quite a long time on larger archives, so it's possible
+to control the setting by using the command line argument `--CompressionLevel:<Level>` where you replace `<Level>` with the corresponding number value for the [CompressionLevel](https://learn.microsoft.com/en-us/dotnet/api/system.io.compression.compressionlevel?view=net-11.0).
+- Pass the command line argument `--no-parallel` to disable concurrent processing of files. This will greatly increase the time it takes to unpack/pack archive files.
 
 ## Features
 - Extracts all data from Settlers 6 .bba|.s6map|.s6xmap|.s6savegame|.s6xsavegame archive files from both the Original Release and the History Editions of the game.
