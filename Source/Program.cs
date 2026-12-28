@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -93,7 +94,7 @@ namespace S6Packer.Source
             return Result;
         }
 
-        static bool Unpack(string ArchiveFilePath, string FolderFilePath)
+        static bool Unpack(string ArchiveFilePath, string FolderFilePath, List<string> ExistingFiles = null)
         {
             Stopwatch Watch = new();
             BBAArchiveFile Archive;

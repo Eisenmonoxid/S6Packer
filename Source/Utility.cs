@@ -97,9 +97,13 @@ namespace S6Packer.Source
 					throw new FileNotFoundException("Archive not found.", FirstElement);
 				}
 
-				if (!Directory.Exists(SecondElement))
+				try
 				{
-					throw new DirectoryNotFoundException($"Folder not found: {SecondElement}");
+					Directory.CreateDirectory(SecondElement);
+				}
+				catch
+				{
+					throw;
 				}
 
 				return new(ArchiveOperation.Extract, Path.GetFullPath(FirstElement), Path.GetFullPath(SecondElement), Level);

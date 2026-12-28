@@ -84,13 +84,8 @@ namespace S6Packer.Source
 			GlobalHashTable = new BBAFileHashTable(HashTableSize);
 
             CalculateDirectoryOffsets(Entries, FolderPath);
-			ChunkedDataStream FileDataStream = PackFolderFilesIntoArchiveFile(Entries, FolderPath);
-			bool Value = WriteBBAArchiveFileMetadata(FileDataStream);
-
-			if (!Value)
-			{
-				throw new Exception("[ERROR] Resulting archive file size too large!");
-			}
+			PackFolderFilesIntoArchiveFile(Entries, FolderPath);
+			FinalizeArchiveFile();
 		}
 
 		private static UInt32 GetDataStartOffset(BinaryReader Reader)
@@ -199,27 +194,27 @@ namespace S6Packer.Source
 			}
 		}
 
-		private void AddCompressedDataFileToStream(ReadOnlySpan<byte> Data, ChunkedDataStream FileDataStream, BBADataEntry Entry, UInt32 FileOffset)
+		private ArraySegment<byte> AddCompressedDataFileToStream(ReadOnlySpan<byte> Data, ref BBADataEntryDefinition Definition)
 		{
-			ref BBADataEntryDefinition Definition = ref Entry.GetDefinition();
-			int FHOffset = sizeof(UInt32) * 2; // 8 bytes for compressed file header
-			Span<byte> DummyBuffer = new byte[FHOffset];
+			const int Offset = sizeof(uint) * 2;
+			using MemoryStream CompressedFileStream = new();
+			CompressedFileStream.Position = Offset;
 
-			ArraySegment<byte> CompressedData = BBACompression.Compress(Data, Level);
-			Definition.CompressedFileSize = (uint)(CompressedData.Count + FHOffset);
+			BBACompression.CompressWithStream(Data, CompressedFileStream, Level);
+			int CompressedSize = checked((int)CompressedFileStream.Length);
 
-			FileDataStream.Write(DummyBuffer);
-			FileDataStream.Write(CompressedData.AsSpan());
-			FileDataStream.Seek(FileOffset, SeekOrigin.Begin);
+			Span<byte> Buffer = CompressedFileStream.GetBuffer();
+			Definition.CompressedFileSize = checked((uint)CompressedSize);
+			Span<byte> CompressedData = Buffer[Offset..CompressedSize];
 
-			// Write File Header
-			byte[] FileHeader = WriteFileHeader(ref Definition, CompressedData.AsSpan()[..FHOffset]);
-			FileDataStream.Write(FileHeader);
+			byte[] FileHeader = WriteFileHeader(ref Definition, Buffer[..Offset]);
+			Definition.CompressedCRC32 = Utility.GetCombinedCRC32OfData(FileHeader, CompressedData);
+			FileHeader.CopyTo(Buffer);
 
-			Definition.CompressedCRC32 = Utility.GetCombinedCRC32OfData(FileHeader, CompressedData.AsSpan());
+			return new(CompressedFileStream.GetBuffer(), 0, CompressedSize);
 		}
 
-		private (BBADataEntry, byte[]) CreateBBADataEntryWrapper(string FolderPath, DirEntry Element, uint Offset)
+		private PackedEntry CreateBBADataEntryWrapper(string FolderPath, DirEntry Element, uint Index)
 		{
 			byte[] Data;
 			BBADataEntry Entry;
@@ -228,8 +223,8 @@ namespace S6Packer.Source
 			if (!File.Exists(ElementPath) && Directory.Exists(ElementPath))
 			{
 				Entry = CreateBBADataEntryForDirectory(FolderPath, ElementPath);
-				AddToFileData(Entry, Offset, Element);
-				return (Entry, null);
+				AddToFileData(Entry, Index, Element);
+				return new(Entry, null);
 			}
 
 			try
@@ -239,50 +234,47 @@ namespace S6Packer.Source
 			catch (Exception ex)
 			{
 				Console.WriteLine("[ERROR] File " + ElementPath + " could not be opened! " + ex.Message);
-				return (null, null);
+				return new(null, null);
 			}
 
 			Entry = CreateBBADataEntry(Data, FolderPath, ElementPath);
-			AddToFileData(Entry, Offset, Element);
+			AddToFileData(Entry, Index, Element);
 
-			return (Entry, Data);
+			ref BBADataEntryDefinition Definition = ref Entry.GetDefinition();
+			if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Compressed)
+			{
+				Data = [.. AddCompressedDataFileToStream(Data, ref Definition)];
+				return new(Entry, Data);
+			}
+			else
+			{
+				Definition.CompressedFileSize = Definition.DecompressedFileSize;
+				Definition.CompressedCRC32 = Definition.DecompressedCRC32;
+				return new(Entry, Data);
+			}
 		}
 
-		public ChunkedDataStream PackFolderFilesIntoArchiveFile(List<DirEntry> Entries, string FolderPath)
+		public record struct PackedEntry(BBADataEntry DataEntry, byte[] Data);
+		public void PackFolderFilesIntoArchiveFile(List<DirEntry> Entries, string FolderPath)
         {
-            uint Offset = 0;
-			uint FileOffset = 0;
+			uint FileOffset = (uint)(BBAHeader.Size + BBADirectoryHeader.Size);
+			SafeFileHandle ArchiveFileHandle = ArchiveStream.SafeFileHandle;
 
-			ChunkedDataStream FileDataStream = new();
-			foreach (var Element in Entries)
+			PackedEntry[] PackedEntries = new PackedEntry[Entries.Count];
+			Parallel.For(0, Entries.Count, Index => PackedEntries[Index] = CreateBBADataEntryWrapper(FolderPath, Entries[Index], (uint)Index));
+
+			foreach (PackedEntry Entry in PackedEntries)
 			{
-				(BBADataEntry Entry, ReadOnlySpan<byte> Data) = CreateBBADataEntryWrapper(FolderPath, Element, Offset++);
-				if (Entry == null || Entry.GetDefinition().FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory || Data.IsEmpty)
-				{
-					continue;
-				}
-
-				ref BBADataEntryDefinition Definition = ref Entry.GetDefinition();
-				FileDataStream.Seek(FileOffset, SeekOrigin.Begin);
-
-				if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Compressed)
-				{
-					AddCompressedDataFileToStream(Data, FileDataStream, Entry, FileOffset);
-				}
-				else
-				{
-					Definition.CompressedFileSize = Definition.DecompressedFileSize;
-					Definition.CompressedCRC32 = Definition.DecompressedCRC32;
-					FileDataStream.Write(Data);
-				}
-
+				ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
 				Definition.FileOffset = FileOffset;
 				FileOffset += Definition.CompressedFileSize;
-
-				Console.WriteLine("[INFO] Added File: " + Entry.FileName);
 			}
 
-			return FileDataStream;
+			Parallel.ForEach(PackedEntries, Entry =>
+			{
+				ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
+				RandomAccess.Write(ArchiveFileHandle, Entry.Data, Definition.FileOffset);
+			});
         }
 
 		private void AddToFileData(BBADataEntry Entry, uint Offset, DirEntry Element)
@@ -428,24 +420,15 @@ namespace S6Packer.Source
 			using MemoryStream Memory = new();
 			using BinaryWriter Writer = new(Memory);
 
-			uint FileEntryOffset = (uint)(BBAHeader.Size + BBADirectoryHeader.Size);
 			for (int i = 0; i < GlobalFileData.Length; i++)
 			{
-				BBADataEntry DataEntry = GlobalFileData[i];
-				ref BBADataEntryDefinition Definition = ref DataEntry.GetDefinition();
-
-				if (Definition.FileType != (uint)BBADataEntry.BBAArchiveFileType.Directory)
-				{
-					Definition.FileOffset += FileEntryOffset;
-				}
-
-				Writer.Write(DataEntry.Serialize());
+				Writer.Write(GlobalFileData[i].Serialize());
 			}
 
 			return new ArraySegment<byte>(Memory.GetBuffer(), 0, checked((int)Memory.Length));
 		}
 
-		private Span<byte> GetDecompressedHeaderData(bool IsBBAFile, Span<byte> SerializedFileData, Span<byte> SerializedHashTableData)
+		private Span<byte> GetDecompressedHeaderData(bool IsBBAFile, ReadOnlySpan<byte> SerializedFileData, ReadOnlySpan<byte> SerializedHashTableData)
 		{
 			using MemoryStream Memory = new();
 			using BinaryWriter Writer = new(Memory);
@@ -481,7 +464,7 @@ namespace S6Packer.Source
 			return FileDictionary;
 		}
 
-		private bool WriteBBAArchiveFileMetadata(ChunkedDataStream FileDataStream)
+		private void FinalizeArchiveFile()
 		{
 			Span<byte> SerializedHashTableData = GlobalHashTable.SerializeHashTable(GlobalFileData);
 			Span<byte> SerializedFileData = GetSerializedFileData();
@@ -499,28 +482,21 @@ namespace S6Packer.Source
 			Span<byte> FileDictionaryData = GetEncryptedFileDictionary(IsArchiveFileOrMap, CompressedHeaderBytes, CompressedHeaderData);
 			uint CRC32 = Utility.GetCRC32OfData(FileDictionaryData);
 
-			UInt32 Offset = (uint)(BBAHeader.Size + BBADirectoryHeader.Size + FileDataStream.Length);
+			UInt32 Offset = (uint)ArchiveStream.Length;// (uint)(BBAHeader.Size + BBADirectoryHeader.Size + FileDataStream.Length);
 			BBADirectoryHeader DirectoryHeader = new(IsArchiveFileOrMap, Offset, (uint)FileDictionaryData.Length, CRC32);
 
 			BBAHeader Header = new();
+			ReadOnlySpan<byte> HeaderData = Header.Serialize();
 
 			Span<byte> SerializedDirectoryHeader = DirectoryHeader.Serialize();
 			Crypt.Encrypt(SerializedDirectoryHeader, Header.GetDefinition().EncryptionID);
 
-			ArchiveStream.Seek(0, SeekOrigin.Begin);
-			ArchiveStream.Write(Header.Serialize());
-			ArchiveStream.Write(SerializedDirectoryHeader);
+			SafeFileHandle Handle = ArchiveStream.SafeFileHandle;
+			RandomAccess.Write(Handle, Header.Serialize(), 0x0);
+			RandomAccess.Write(Handle, SerializedDirectoryHeader, HeaderData.Length);
+			RandomAccess.Write(Handle, FileDictionaryData, Offset);
 
-			bool Result = FileDataStream.CopyToAllDataAndDispose(ArchiveStream);
-			if (!Result || ArchiveStream.Position >= UInt32.MaxValue)
-			{
-				return false;
-			}
-
-			ArchiveStream.Write(FileDictionaryData);
 			ArchiveStream.Flush();
-
-			return true;
 		}
 
 		private BBADataEntry GetDataEntryByName(string FileName) => GlobalFileData.FirstOrDefault(Name => Name.FileName == FileName);
