@@ -266,8 +266,11 @@ namespace S6Packer.Source
 			foreach (PackedEntry Entry in PackedEntries)
 			{
 				ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
-				Definition.FileOffset = FileOffset;
-				FileOffset += Definition.CompressedFileSize;
+				if (Definition.FileType != (uint)BBADataEntry.BBAArchiveFileType.Directory)
+				{
+					Definition.FileOffset = FileOffset;
+					FileOffset += Definition.CompressedFileSize;
+				}
 			}
 
 			Parallel.ForEach(PackedEntries, Entry =>
@@ -320,6 +323,7 @@ namespace S6Packer.Source
 			Definition.DecompressedCRC32 = Value;
 			Definition.CompressedFileSize = Definition.DecompressedFileSize;
 			Definition.CompressedCRC32 = Definition.DecompressedCRC32;
+			Definition.FileOffset = 0;
 			Definition.FileType = BBADataEntry.IsCompressed(Path.GetExtension(ElementPath)) 
 				? (uint)BBADataEntry.BBAArchiveFileType.Compressed : (uint)BBADataEntry.BBAArchiveFileType.None;
 			Definition.FileNameLength = (uint)SanitizedPath.Length;
@@ -340,6 +344,7 @@ namespace S6Packer.Source
 			Definition.DecompressedCRC32 = 0;
 			Definition.CompressedFileSize = 0;
 			Definition.CompressedCRC32 = 0;
+			Definition.FileOffset = 0;
 			Definition.FileType = (uint)BBADataEntry.BBAArchiveFileType.Directory;
 			Definition.FileNameLength = (uint)SanitizedPath.Length;
 			Definition.FileNameOffset = (uint)(SanitizedPath.LastIndexOf('\\') + 1);

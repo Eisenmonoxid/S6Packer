@@ -80,7 +80,6 @@ namespace S6Packer.Source
                 try
                 {
                     new BBAArchiveFile(Stream, FolderFilePath, FileExtension, Level);
-                    Stream.SetLength(Stream.Position);
                 }
                 catch (Exception ex)
                 {
