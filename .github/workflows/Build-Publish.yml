@@ -56,7 +56,7 @@ jobs:
         run: |
           $src = "publish/${{matrix.runtime}}"
           $dst = "${{matrix.displayName}}.zip"
-          Compress-Archive -Path "$src\*" -DestinationPath $dst -CompressionLevel SmallestSize
+          Compress-Archive -Path "$src\*" -DestinationPath $dst -CompressionLevel Optimal
 
       - name: Compress publish output (Unix)
         if: startsWith(matrix.os, 'ubuntu')
