@@ -13,7 +13,7 @@ namespace S6Packer.Source
 		Extract,
 		Pack
 	}
-	public record ArchiveCommand(ArchiveOperation Operation, string ArchivePath, string FolderPath, CompressionLevel Level);
+	public record ArchiveCommand(ArchiveOperation Operation, string ArchivePath, string FolderPath, CompressionLevel Level, bool UseConcurrency);
 
 	public static class Utility
 	{
@@ -65,17 +65,20 @@ namespace S6Packer.Source
 		{
 			string FirstElement = args[0];
 			string SecondElement = args[1];
+
 			CompressionLevel Level = CompressionLevel.SmallestSize;
-			
-			if (args.Length > 2 && args[2].StartsWith("--CompressionLevel:"))
+			bool UseConcurrency = !args.Any(Element => Element.Contains("--no-parallel"));
+
+			string Compression = args.FirstOrDefault(Element => Element.StartsWith("--CompressionLevel:"));
+			if (Compression != default)
 			{
 				try
 				{
-					Level = (CompressionLevel)Convert.ToUInt32(args[2].Replace("--CompressionLevel:", ""));
+					Level = (CompressionLevel)Convert.ToUInt32(Compression.Replace("--CompressionLevel:", ""));
 				}
 				catch (Exception ex)
 				{
-					Console.WriteLine("[ERROR] Could not parse CompressionLevel! \n[ERROR] Given: " + args[2] + ". \n[ERROR] Message: " + ex.ToString());
+					Console.WriteLine("[ERROR] Could not parse CompressionLevel! \n[ERROR] Given: " + Compression + ". \n[ERROR] Message: " + ex.ToString());
 				}
 			}
 
@@ -103,7 +106,7 @@ namespace S6Packer.Source
 					throw;
 				}
 
-				return new(ArchiveOperation.Extract, Path.GetFullPath(FirstElement), Path.GetFullPath(SecondElement), Level);
+				return new(ArchiveOperation.Extract, Path.GetFullPath(FirstElement), Path.GetFullPath(SecondElement), Level, UseConcurrency);
 			}
 			else
 			{
@@ -112,7 +115,7 @@ namespace S6Packer.Source
 					throw new DirectoryNotFoundException($"Folder not found: {FirstElement}");
 				}
 
-				return new(ArchiveOperation.Pack, Path.GetFullPath(SecondElement), Path.GetFullPath(FirstElement), Level);
+				return new(ArchiveOperation.Pack, Path.GetFullPath(SecondElement), Path.GetFullPath(FirstElement), Level, UseConcurrency);
 			}
 		}
     }

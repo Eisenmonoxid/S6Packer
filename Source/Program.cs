@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 
@@ -30,18 +29,21 @@ namespace S6Packer.Source
             }
             catch (Exception ex)
             {
-                Console.WriteLine("[ERROR] Could not parse Command! " + ex.ToString());
+                Console.WriteLine("[ERROR] Could not parse command line arguments! Aborting ...\n" + ex.Message);
                 return;
             }
+
+            Console.WriteLine("[INFO] Mode: " + Command.Operation.ToString() + " - Concurrency: " + Command.UseConcurrency.ToString() + 
+                " - CompressionLevel: " + Command.Level.ToString() + ".\n");
 
             bool Result;
             if (Command.Operation == ArchiveOperation.Extract)
             {
-                Result = Unpack(Command.ArchivePath, Command.FolderPath);
+                Result = Unpack(Command.ArchivePath, Command.FolderPath, Command.UseConcurrency);
             }
             else
             {
-                Result = Pack(Command.ArchivePath, Command.FolderPath, Command.Level);
+                Result = Pack(Command.ArchivePath, Command.FolderPath, Command.Level, Command.UseConcurrency);
             }
 
             Console.WriteLine("\n[INFO] Finished!" + (!Result ? " One or more errors occured." : " No errors occured."));
@@ -49,7 +51,7 @@ namespace S6Packer.Source
             return;
 		}
 
-        static bool Pack(string ArchiveFilePath, string FolderFilePath, CompressionLevel Level = CompressionLevel.SmallestSize)
+        static bool Pack(string ArchiveFilePath, string FolderFilePath, CompressionLevel Level, bool UseConcurrency)
         {
             Stopwatch Watch = new();
             
@@ -71,7 +73,7 @@ namespace S6Packer.Source
                 return false;
             }
 
-            Console.WriteLine("\n[INFO] Packing folder content " + FolderFilePath + " to archive file " + Stream.Name);
+            Console.WriteLine("[INFO] Packing folder content " + FolderFilePath + " to archive file " + Stream.Name);
 
             bool Result = true;
             Watch.Start();
@@ -79,7 +81,7 @@ namespace S6Packer.Source
             {
                 try
                 {
-                    new BBAArchiveFile(Stream, FolderFilePath, FileExtension, Level);
+                    new BBAArchiveFile(Stream, FolderFilePath, FileExtension, Level, UseConcurrency);
                 }
                 catch (Exception ex)
                 {
@@ -93,7 +95,7 @@ namespace S6Packer.Source
             return Result;
         }
 
-        static bool Unpack(string ArchiveFilePath, string FolderFilePath, List<string> ExistingFiles = null)
+        static bool Unpack(string ArchiveFilePath, string FolderFilePath, bool UseConcurrency)
         {
             Stopwatch Watch = new();
             BBAArchiveFile Archive;
@@ -106,7 +108,7 @@ namespace S6Packer.Source
 
             try
             {
-                Archive = new BBAArchiveFile(Stream, true, FolderFilePath);
+                Archive = new BBAArchiveFile(Stream, true, FolderFilePath, UseConcurrency);
             }
             catch (Exception ex)
             {
@@ -115,15 +117,26 @@ namespace S6Packer.Source
                 return false;
             }
 
-            Console.WriteLine("\n[INFO] Unpacking archive file " + Stream.Name);
+            Console.WriteLine("[INFO] Unpacking archive file " + Stream.Name);
 
+            bool Result = true;
             Watch.Start();
-            Archive.UnpackAllDataEntriesFromArchive();
+            using (Stream)
+            {
+                try
+                {
+                    Archive.UnpackAllDataEntriesFromArchive();
+                }
+                catch (Exception ex)
+                {
+                    Result = false;
+                    Console.WriteLine("[ERROR] " + ex.ToString());
+                }
+            }
             Watch.Stop();
 
-            Stream.Dispose();
             Console.WriteLine("[INFO] Operation took " + Watch.ElapsedMilliseconds + " ms.");
-			return true;
+			return Result;
         }
 
 		static FileStream GetFileStream(string Filepath)

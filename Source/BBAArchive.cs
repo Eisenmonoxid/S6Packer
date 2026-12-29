@@ -5,9 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.IO.Compression;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
@@ -131,9 +129,9 @@ namespace S6Packer.Source
 			}
 			else
 			{
-				for (uint i = 0; i < GlobalFileData.Length; i++)
+				foreach (var Element in GlobalFileData)
 				{
-					UnpackAllDataEntriesFromArchive(GlobalFileData[i]);
+					UnpackAllDataEntriesFromArchive(Element);
 				}
 			}
 
@@ -147,7 +145,15 @@ namespace S6Packer.Source
 
 			if (Definition.FileType == (uint)BBADataEntry.BBAArchiveFileType.Directory)
 			{
-				Directory.CreateDirectory(OutputPath);
+				try
+				{
+					Directory.CreateDirectory(OutputPath);
+				}
+				catch (Exception ex)
+				{
+					Console.WriteLine("[ERROR] Could not create directory: " + OutputPath + ": " + ex.Message);
+					return;
+				}
 			}
 			else
 			{
@@ -258,10 +264,20 @@ namespace S6Packer.Source
 		public void PackFolderFilesIntoArchiveFile(List<DirEntry> Entries, string FolderPath)
         {
 			uint FileOffset = (uint)(BBAHeader.Size + BBADirectoryHeader.Size);
+			PackedEntry[] PackedEntries = new PackedEntry[Entries.Count];
 			SafeFileHandle ArchiveFileHandle = ArchiveStream.SafeFileHandle;
 
-			PackedEntry[] PackedEntries = new PackedEntry[Entries.Count];
-			Parallel.For(0, Entries.Count, Index => PackedEntries[Index] = CreateBBADataEntryWrapper(FolderPath, Entries[Index], (uint)Index));
+			if (UseConcurrency)
+			{
+				Parallel.For(0, Entries.Count, Index => PackedEntries[Index] = CreateBBADataEntryWrapper(FolderPath, Entries[Index], (uint)Index));
+			}
+			else
+			{
+				for (int Index = 0; Index < Entries.Count; Index++)
+				{
+					PackedEntries[Index] = CreateBBADataEntryWrapper(FolderPath, Entries[Index], (uint)Index);
+				}
+			}
 
 			foreach (PackedEntry Entry in PackedEntries)
 			{
@@ -273,11 +289,22 @@ namespace S6Packer.Source
 				}
 			}
 
-			Parallel.ForEach(PackedEntries, Entry =>
+			if (UseConcurrency)
 			{
-				ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
-				RandomAccess.Write(ArchiveFileHandle, Entry.Data, Definition.FileOffset);
-			});
+				Parallel.ForEach(PackedEntries, Entry =>
+				{
+					ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
+					RandomAccess.Write(ArchiveFileHandle, Entry.Data, Definition.FileOffset);
+				});
+			}
+			else
+			{
+				foreach (var Entry in PackedEntries)
+				{
+					ref BBADataEntryDefinition Definition = ref Entry.DataEntry.GetDefinition();
+					RandomAccess.Write(ArchiveFileHandle, Entry.Data, Definition.FileOffset);
+				}
+			}
         }
 
 		private void AddToFileData(BBADataEntry Entry, uint Offset, DirEntry Element)
