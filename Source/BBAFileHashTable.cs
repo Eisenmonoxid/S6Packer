@@ -58,7 +58,7 @@ namespace S6Packer.Source
 			return MemoryMarshal.AsBytes(HashTableData.AsSpan());
 		}
 
-		public void LinkHashTableEntriesToDataEntries(Span<BBADataEntry> GlobalFileData)
+		public void LinkHashTableEntriesToDataEntries(ReadOnlySpan<BBADataEntry> GlobalFileData)
 		{
 			for (int i = 0; i < GlobalFileData.Length; i++)
 			{

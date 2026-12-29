@@ -78,5 +78,4 @@ namespace S6Packer.Source
         public DirEntry? NextSibling;
         public int DirOffset;
     }
-    #nullable disable
 }

@@ -23,7 +23,6 @@ namespace S6Packer.Source
             Console.WriteLine("[INFO] S6Packer v" + Version + " - github.com/Eisenmonoxid/S6Packer");
             Console.WriteLine("[INFO] Currently running on " + RuntimeInformation.OSDescription.ToString() + " with runtime " + RuntimeInformation.FrameworkDescription);
 
-            bool Result = false;
             ArchiveCommand Command;
             try
             {
@@ -34,7 +33,8 @@ namespace S6Packer.Source
                 Console.WriteLine("[ERROR] Could not parse Command! " + ex.ToString());
                 return;
             }
-            
+
+            bool Result;
             if (Command.Operation == ArchiveOperation.Extract)
             {
                 Result = Unpack(Command.ArchivePath, Command.FolderPath);
@@ -71,7 +71,7 @@ namespace S6Packer.Source
                 return false;
             }
 
-            Console.WriteLine("[INFO] Packing folder content " + FolderFilePath + " to archive file " + Stream.Name);
+            Console.WriteLine("\n[INFO] Packing folder content " + FolderFilePath + " to archive file " + Stream.Name);
 
             bool Result = true;
             Watch.Start();
@@ -115,7 +115,7 @@ namespace S6Packer.Source
                 return false;
             }
 
-            Console.WriteLine("[INFO] Unpacking archive file " + Stream.Name);
+            Console.WriteLine("\n[INFO] Unpacking archive file " + Stream.Name);
 
             Watch.Start();
             Archive.UnpackAllDataEntriesFromArchive();

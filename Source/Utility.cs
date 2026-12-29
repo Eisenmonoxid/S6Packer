@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.IO.Hashing;
@@ -47,18 +46,16 @@ namespace S6Packer.Source
 			return Buffer.AsSpan();
 		}
 
-		public static UInt32 GetCRC32OfData(ReadOnlySpan<byte> Data)
-		{
-			Crc32 CRC = new();
-			CRC.Append(Data);
-			return CRC.GetCurrentHashAsUInt32();
-		}
-
-		public static UInt32 GetCombinedCRC32OfData(ReadOnlySpan<byte> Data1, ReadOnlySpan<byte> Data2)
+		public static UInt32 GetCRC32OfData(ReadOnlySpan<byte> Data1, ReadOnlySpan<byte> Data2 = default)
 		{
 			Crc32 CRC = new();
 			CRC.Append(Data1);
-			CRC.Append(Data2);
+
+			if (!Data2.IsEmpty)
+			{
+				CRC.Append(Data2);
+			}
+
 			return CRC.GetCurrentHashAsUInt32();
 		}
 

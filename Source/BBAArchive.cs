@@ -197,18 +197,18 @@ namespace S6Packer.Source
 		private ArraySegment<byte> AddCompressedDataFileToStream(ReadOnlySpan<byte> Data, ref BBADataEntryDefinition Definition)
 		{
 			const int Offset = sizeof(uint) * 2;
-			using MemoryStream CompressedFileStream = new();
+			using MemoryStream CompressedFileStream = new(Data.Length);
 			CompressedFileStream.Position = Offset;
 
 			BBACompression.CompressWithStream(Data, CompressedFileStream, Level);
 			int CompressedSize = checked((int)CompressedFileStream.Length);
+			Definition.CompressedFileSize = checked((uint)CompressedSize);
 
 			Span<byte> Buffer = CompressedFileStream.GetBuffer();
-			Definition.CompressedFileSize = checked((uint)CompressedSize);
 			Span<byte> CompressedData = Buffer[Offset..CompressedSize];
 
-			byte[] FileHeader = WriteFileHeader(ref Definition, Buffer[..Offset]);
-			Definition.CompressedCRC32 = Utility.GetCombinedCRC32OfData(FileHeader, CompressedData);
+			byte[] FileHeader = WriteFileHeader(ref Definition, CompressedData[..Offset]);
+			Definition.CompressedCRC32 = Utility.GetCRC32OfData(FileHeader, CompressedData);
 			FileHeader.CopyTo(Buffer);
 
 			return new(CompressedFileStream.GetBuffer(), 0, CompressedSize);
@@ -398,6 +398,7 @@ namespace S6Packer.Source
 
 				uint CompressedChunkSize = Header[0];
 				uint DecompressedChunkSize = Header[1];
+				
 				Span<byte> DecompressedChunk = BBACompression.Decompress(EncodedChunk.AsSpan(sizeof(uint) * 2, 
 					(int)CompressedChunkSize).ToArray(), (int)DecompressedChunkSize).AsSpan();
 				Memory.Write(DecompressedChunk);
@@ -425,14 +426,14 @@ namespace S6Packer.Source
 			using MemoryStream Memory = new();
 			using BinaryWriter Writer = new(Memory);
 
-			for (int i = 0; i < GlobalFileData.Length; i++)
+			foreach (var Element in GlobalFileData)
 			{
-				Writer.Write(GlobalFileData[i].Serialize());
+				Writer.Write(Element.Serialize());
 			}
 
 			return new ArraySegment<byte>(Memory.GetBuffer(), 0, checked((int)Memory.Length));
 		}
-
+	
 		private Span<byte> GetDecompressedHeaderData(bool IsBBAFile, ReadOnlySpan<byte> SerializedFileData, ReadOnlySpan<byte> SerializedHashTableData)
 		{
 			using MemoryStream Memory = new();
@@ -487,7 +488,7 @@ namespace S6Packer.Source
 			Span<byte> FileDictionaryData = GetEncryptedFileDictionary(IsArchiveFileOrMap, CompressedHeaderBytes, CompressedHeaderData);
 			uint CRC32 = Utility.GetCRC32OfData(FileDictionaryData);
 
-			UInt32 Offset = (uint)ArchiveStream.Length;// (uint)(BBAHeader.Size + BBADirectoryHeader.Size + FileDataStream.Length);
+			UInt32 Offset = (uint)ArchiveStream.Length;
 			BBADirectoryHeader DirectoryHeader = new(IsArchiveFileOrMap, Offset, (uint)FileDictionaryData.Length, CRC32);
 
 			BBAHeader Header = new();
